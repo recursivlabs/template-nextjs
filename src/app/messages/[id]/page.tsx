@@ -4,8 +4,9 @@ import { ChatThread } from '@/components/chat-thread';
 
 export const dynamic = 'force-dynamic';
 
-export default async function ConversationPage({ params }: { params: { id: string } }) {
-  const messages = await loadMessages(params.id);
+export default async function ConversationPage({ params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
+  const messages = await loadMessages(id);
   return (
     <main className="max-w-2xl mx-auto px-4 py-10 space-y-6">
       <header className="flex items-center gap-3">
@@ -14,7 +15,7 @@ export default async function ConversationPage({ params }: { params: { id: strin
         </Link>
         <h1 className="text-2xl font-semibold">Conversation</h1>
       </header>
-      <ChatThread conversationId={params.id} initialMessages={messages} />
+      <ChatThread conversationId={id} initialMessages={messages} />
     </main>
   );
 }

@@ -8,7 +8,7 @@
 
 | Need | Use | Do **NOT** use |
 |------|-----|----------------|
-| User auth (sign up, sign in, sessions) | `r.auth.signUpAndCreateKey` / `signInAndCreateKey` (per-user API key in cookie) | NextAuth, Auth.js, Clerk, raw fetch to `/api/auth/*` |
+| User auth (sign up, sign in, sessions) | `createRecursivAuth` from `@recursiv/sdk/next` (per-user API key in cookie) | NextAuth, Auth.js, Clerk, raw fetch to `/api/auth/*` |
 | AI chat / agents | `r.agents.create` + `r.agents.chat` / `r.agents.chatStream` | OpenAI / Anthropic SDK directly, Vercel AI SDK with raw model calls |
 | Structured app data (tables, records) | `r.databases.ensure` + `r.databases.query` | Prisma, Drizzle, raw `pg`, Supabase, Postgres-on-Vercel |
 | File uploads / images | `r.storage.ensureBucket` + presigned URLs | UploadThing, S3 directly, Vercel Blob |
@@ -30,76 +30,71 @@
 
 This template uses the **per-user API key** pattern (same as Kempt, Alua, Dibs, Minds):
 
-- At **sign-up**, the app calls `r.auth.signUpAndCreateKey(...)` (via an "anonymous" SDK with no key). Recursiv creates the user AND a per-user API key scoped to your org.
-- The per-user key goes into an **HTTP-only cookie**.
+- At **sign-up**, the app calls `auth.signUp(...)` (from `@recursiv/sdk/next`). Recursiv creates the user AND a per-user API key scoped to your project.
+- The per-user key goes into an **HTTP-only cookie** (the SDK writes it).
 - Every subsequent SDK call reads the cookie, builds an SDK instance bound to the user's key, and acts as that user.
 
-The deployed app **does not need `RECURSIV_API_KEY`**. There is no god platform key on the server. Each request is the user — Recursiv enforces ownership and access. You don't write `WHERE user_id = $1` to scope queries; the platform does it for you.
+The deployed app **does not need `RECURSIV_API_KEY`**. There is no god platform key on the server. Each request is made with that user's project-scoped key. Recursiv enforces project membership and API-key scopes, not per-row ownership for your custom SQL. Any table with private user data must include an owner column such as `user_id`, and every read/update/delete must filter by that owner.
 
 ```typescript
 // src/lib/recursiv.ts — already wired
-import { Recursiv } from '@recursiv/sdk';
-import { cookies } from 'next/headers';
+import 'server-only';
+import { createRecursivAuth } from '@recursiv/sdk/next';
+import { SESSION_COOKIE } from './session';
 
-export const SESSION_COOKIE = 'recursiv_session';
+// Reads RECURSIV_PROJECT_ID + RECURSIV_API_BASE_URL from env.
+export const auth = createRecursivAuth({ cookie: { name: SESSION_COOKIE } });
 
-export async function anonSdk() {
-  return new Recursiv({ allowNoKey: true });
-}
-
-export async function createAuthedSdk(apiKey: string) {
-  return new Recursiv({ apiKey });
-}
-
-export async function getAuthedSdk() {
-  const apiKey = cookies().get(SESSION_COOKIE)?.value;
-  if (!apiKey) throw new Error('Not signed in.');
-  return createAuthedSdk(apiKey);
-}
+export const getAuthedSdk = () => auth.getSdk();     // throws when signed out
+export const tryAuthedSdk = () => auth.trySdk();     // null when signed out
 ```
+
+(`SESSION_COOKIE` lives in `src/lib/session.ts`, an import-free module, so `middleware.ts` can gate routes with a plain cookie-presence check without pulling the SDK into the edge bundle.)
 
 Every server-side file that needs the SDK calls `getAuthedSdk()`. The SDK must **never** be imported into a client component. Use it only from:
 - Server Components (default in App Router)
 - Server Actions (`'use server'`)
 - Route handlers (`app/**/route.ts`)
 
-### 2. Auth: signUpAndCreateKey + cookie
+### 2. Auth: `@recursiv/sdk/next` + cookie
 
-Sign-in/sign-up server actions call `auth.signUpAndCreateKey` / `signInAndCreateKey` (one round-trip: creates user + per-user API key) and write the per-user key to an HTTP-only cookie.
+Sign-in/sign-up server actions delegate to the configured `auth` instance — one call creates the user, mints the per-user key, and writes the HTTP-only cookie:
 
 ```typescript
 // src/lib/auth.ts (already wired)
 'use server';
-import { cookies } from 'next/headers';
-import { anonSdk, SESSION_COOKIE } from './recursiv';
-
-const ORG_ID = process.env.RECURSIV_ORG_ID!;
-const USER_KEY_SCOPES = [
-  'users:read',
-  'posts:read', 'posts:write',
-  'agents:read', 'agents:write',
-  'chat:read', 'chat:write',
-  'databases:read', 'databases:write',
-  'storage:read', 'storage:write',
-  'organizations:read', 'organizations:write',
-  // ...add scopes as you add features
-];
+import { redirect } from 'next/navigation';
+import { auth } from './recursiv';
 
 export async function signUp(input: { name: string; email: string; password: string }) {
-  const r = await anonSdk();
-  const result = await r.auth.signUpAndCreateKey(input, {
-    name: `app-session-${Date.now()}`,
-    scopes: USER_KEY_SCOPES,
-    organizationId: ORG_ID,
-  });
-  cookies().set(SESSION_COOKIE, result.apiKey, {
-    httpOnly: true, sameSite: 'lax', secure: true, path: '/', maxAge: 60 * 60 * 24 * 30,
-  });
-  return result.user;
+  const { user } = await auth.signUp(input);
+  return user;
+}
+
+export async function signOut() {
+  await auth.signOut();
+  redirect('/sign-in');
 }
 ```
 
-When you add a new SDK surface, also add the scope to `USER_KEY_SCOPES`. Existing users will need to re-authenticate to get the new scope.
+Scopes default to the SDK's `DEFAULT_USER_KEY_SCOPES` (broad, shared-data-app shape). To narrow them (least privilege for private-data apps), pass `scopes: [...]` to `createRecursivAuth` in `src/lib/recursiv.ts`.
+
+**Project-scoped, not org-scoped.** The per-user key is bound to your project via `projectId`. The user becomes a `project_member`, not an `organization_member` of your workspace — they can use the app and create per-user agents (`r.agents.create({ project_id })`) without being added to your team. This is the right shape for app customers; reserve `organizationId` for keys that belong to teammates who manage the workspace itself.
+
+When you add a new SDK surface beyond the defaults, add the scope via the `scopes` option of `createRecursivAuth`. Existing users will need to re-authenticate to get the new scope.
+
+### 2a. `'use server'` vs `import 'server-only'` — pick the right one
+
+Two directives, two different jobs. Picking the wrong one is the single most common build break in this template:
+
+| Directive | Where to use it | Constraint | What it actually does |
+|---|---|---|---|
+| `'use server'` at top of file | A file whose **only** purpose is exporting Server Actions | **Every export in the file must be an async function.** A sync helper, a constant, even a sync type-helper export will fail the build. | Marks the exports as RPC-callable from client components (`<form action={...}>`, `useTransition`). |
+| `import 'server-only'` at top of file | Any other server-only file: libraries, schema builders, helpers, sync utilities | None — exports can be any shape | Throws at build time if the file is ever imported into a client component. Pure compile-time guard. |
+
+Rule of thumb: if a client component will `import { foo } from '@/actions/foo'` and call `foo(formData)`, that file gets `'use server'`. Everything else — `lib/db.ts`, `lib/auth.ts`, any helper module with a sync export — gets `import 'server-only'`.
+
+If you write `export function buildSystemPrompt(...)` (sync) in a `'use server'` file, the build will fail with *"Server Actions must be async functions"*. Move the helper to a `server-only` module and import it from the action.
 
 ### 3. Server Actions are the default for mutations
 
@@ -206,6 +201,8 @@ export async function query<T = any>(sql: string, params?: any[]): Promise<T[]> 
 }
 ```
 
+The helper above only sends SQL through the user's Recursiv key. It does not rewrite SQL or add owner predicates. For private app data, follow the `src/actions/notes.ts` pattern: create a `user_id` column, insert `requireSession().id`, read with `WHERE user_id = $1`, and update/delete with both `id` and `user_id`.
+
 ---
 
 ## What's already wired in this template
@@ -220,7 +217,7 @@ export async function query<T = any>(sql: string, params?: any[]): Promise<T[]> 
 | **Social posts** (feeds + composer) | `src/actions/posts.ts`, `src/app/feed/page.tsx` | `/feed` |
 | **Sandbox** (run code remotely) | `src/actions/sandbox.ts`, `src/app/sandbox/page.tsx` | `/sandbox` |
 
-Every page works out of the box once `.env.local` is set with `RECURSIV_ORG_ID` + `RECURSIV_PROJECT_ID`. **No `RECURSIV_API_KEY` needed** — each user's per-user key is created at sign-up and stored in their cookie.
+Every page works out of the box once `.env.local` is set with `RECURSIV_PROJECT_ID`. `RECURSIV_ORG_ID` is only needed if you're calling org-level resources from server actions (rare for app-customer flows). **No `RECURSIV_API_KEY` needed** — each user's per-user key is created at sign-up and stored in their cookie.
 
 ---
 
@@ -229,7 +226,7 @@ Every page works out of the box once `.env.local` is set with `RECURSIV_ORG_ID` 
 When the user asks for something this template doesn't cover (e.g. "add Stripe checkout," "add transactional email," "make it multi-tenant"):
 
 1. **Find the right Recursiv resource** in the golden-rules table at the top of this file. If it's not there, open `SDK.md` and search.
-2. **Add the scope** to `USER_KEY_SCOPES` in `src/lib/auth.ts` (and document that existing users need to re-auth).
+2. **Add the scope** to the `scopes` option of `createRecursivAuth` in `src/lib/recursiv.ts` if it's not in the SDK's `DEFAULT_USER_KEY_SCOPES` (and document that existing users need to re-auth).
 3. **Add a server action** under `src/actions/<feature>.ts`. Mark with `'use server'`, call `getAuthedSdk()` to get the user-scoped SDK, and `requireSession()` if the user must be signed in.
 4. **Add a UI route** under `src/app/<feature>/page.tsx` with `export const dynamic = 'force-dynamic'`. Server Component for reads, client form components for writes.
 5. **Add a nav link** to `src/components/nav.tsx` so it's discoverable.
@@ -241,7 +238,7 @@ When the user asks for something this template doesn't cover (e.g. "add Stripe c
 |---------------|-------------------|--------|
 | "Add Google sign-in" | `r.auth` (OAuth via Recursiv) | Add OAuth provider in Recursiv org settings, add a redirect button to the sign-in page |
 | "Add a Stripe checkout" | `r.webhooks` + `r.email` for receipts | Register webhook for `checkout.session.completed`, send confirmation email via `r.email.send` |
-| "Make it multi-tenant" | `r.organizations` | Each customer creates an org via `r.organizations.create`. The per-user key's `organizationId` scopes data per customer. |
+| "Make it multi-tenant" | `r.organizations` | Each customer creates an org via `r.organizations.create`. Recursiv SDK org resources enforce org membership; custom SQL tables still need explicit `organization_id` / `user_id` predicates. |
 | "Send a daily summary email" | `r.jobs.create` + `r.email.send` | Server-side cron job that queries the DB and sends email |
 | "Remember user preferences" | `r.memory.facts.add` | Persist facts scoped to `project_id` and user |
 | "Receive incoming Stripe webhooks" | `r.webhooks.register` | Handler runs in Recursiv sandbox, no extra infra |
@@ -252,14 +249,19 @@ When the user asks for something this template doesn't cover (e.g. "add Stripe c
 
 ```bash
 # .env.local — required
-RECURSIV_ORG_ID=org_...        # all per-user API keys are scoped to this org
-RECURSIV_PROJECT_ID=proj_...   # owns your Postgres + storage buckets
+RECURSIV_PROJECT_ID=proj_...   # owns your Postgres + storage buckets; per-user
+                               # API keys are scoped to this project; agents
+                               # created at sign-up are bound to this project
+                               # via `r.agents.create({ project_id })`.
 
 # optional
+RECURSIV_ORG_ID=org_...        # only needed when the app talks to org-level
+                               # resources from server actions. Most app-customer
+                               # flows do not.
 RECURSIV_API_BASE_URL=         # only for staging / self-host
 ```
 
-There is intentionally **no `RECURSIV_API_KEY`** — this template uses the per-user API key pattern. Use the Recursiv MCP from Claude Desktop to provision the org + project rather than copy-pasting IDs by hand.
+There is intentionally **no `RECURSIV_API_KEY`** — this template uses the per-user API key pattern. Use the Recursiv MCP from Claude Desktop to provision the project rather than copy-pasting IDs by hand.
 
 ---
 

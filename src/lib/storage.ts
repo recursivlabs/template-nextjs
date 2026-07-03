@@ -11,6 +11,8 @@ async function ensureBucket() {
   if (_ensured) return;
   if (!PROJECT_ID) throw new Error('RECURSIV_PROJECT_ID env var is not set.');
   const sdk = await getAuthedSdk();
+  // Confirms an existing bucket for runtime calls; missing buckets require
+  // project-admin setup.
   await sdk.storage.ensureBucket({ name: BUCKET, project_id: PROJECT_ID });
   _ensured = true;
 }

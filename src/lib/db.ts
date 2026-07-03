@@ -12,7 +12,7 @@ if (!PROJECT_ID) {
 
 let _ensured = false;
 
-/** Provision the database (idempotent — safe to call on every request). */
+/** Confirm the pre-provisioned database exists before query/migration calls. */
 export async function ensureDb(): Promise<void> {
   if (_ensured) return;
   if (!PROJECT_ID) throw new Error('RECURSIV_PROJECT_ID env var is not set.');

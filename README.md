@@ -28,8 +28,10 @@ npm install
 
 # 2. Configure
 cp .env.example .env.local
-# Fill in RECURSIV_API_KEY, RECURSIV_PROJECT_ID, RECURSIV_ORG_ID
-# (use the Recursiv MCP from Claude Desktop to provision project + org in one step)
+# Fill in RECURSIV_PROJECT_ID (and optionally RECURSIV_ORG_ID).
+# This template does NOT require a platform RECURSIV_API_KEY — every request
+# is made with a per-user API key created at sign-up.
+# Use the Recursiv MCP from Claude Desktop to provision the project.
 
 # 3. Run
 npm run dev

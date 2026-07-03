@@ -43,7 +43,7 @@ const { data: creds } = await r.databases.getCredentials({ project_id: 'proj_xxx
 
 Methods: `list({ project_id })`, `create({ project_id, name })`, `ensure({ project_id, name? })`, `getCredentials({ project_id, name })`
 
-Note: `ensure` is idempotent — safe to call on every app launch. `getCredentials` takes `project_id` + `name`, not `database_id`.
+Note: `ensure` is idempotent for existing resources. Creating a missing database or bucket requires project admin authority; pre-provision app infrastructure during setup before regular `project_member` users mount the app. `getCredentials` takes `project_id` + `name`, not `database_id`.
 
 ### r.projects — Deploy, sandbox, execute code
 
@@ -79,7 +79,7 @@ const { data: download } = await r.storage.getDownloadUrl({
 
 Methods: `listBuckets`, `getBucket`, `createBucket`, `ensureBucket`, `listItems`, `createFolder`, `getUploadUrl`, `getDownloadUrl`, `deleteObject`
 
-Note: `ensureBucket` is idempotent.
+Note: `ensureBucket` is idempotent for existing buckets. Creating a missing bucket requires project admin authority.
 
 ### r.sandbox — Anonymous code execution
 
@@ -96,13 +96,18 @@ const { data } = await r.sandbox.execute({ code: '1 + 1', language: 'typescript'
 ### r.agents — Managed AI agents
 
 ```typescript
+// Recommended: project_id binds the agent to a project. Any project_member
+// (admin or user) can create an agent scoped to their project — works with
+// the per-user API keys this template issues at sign-up.
 const { data: agent } = await r.agents.create({
   name: 'Home Assistant',
   username: 'home_bot_' + Date.now(),
-  model: 'anthropic/claude-sonnet-4',
+  model: 'anthropic/claude-sonnet-4.6',
   system_prompt: 'You help homeowners maintain their property.',
-  organization_id: orgId,
+  project_id: projectId,
 })
+// organization_id still works for team-owned agents but requires the caller
+// to be an organization_member — not the right shape for app-customer flows.
 
 // Non-streaming chat (agent responds asynchronously)
 const { data: reply } = await r.agents.chat(agent.id, { message: 'When should I service my HVAC?' })
@@ -142,7 +147,7 @@ const { data } = await r.commands.execute({
   prompt: 'Summarize recent activity',
   current_screen: '/dashboard',
   org_slug: 'acme',
-  model: 'anthropic/claude-sonnet-4',
+  model: 'anthropic/claude-sonnet-4.6',
 })
 // data: { text, actions }
 ```
@@ -453,7 +458,7 @@ await r.dispatcher.deleteWebhook(id)
 ## Golden paths
 
 ### AI-native app (database + agent + storage + auth)
-`r.auth.signUp()` → `r.projects.create()` → `r.databases.ensure()` → `r.databases.getCredentials()` → `r.projects.executeCode()` (migrations) → `r.agents.create()` → `r.storage.ensureBucket()`
+project-admin setup: `r.projects.create()` → `r.databases.ensure()` → `r.databases.getCredentials()` → `r.projects.executeCode()` (migrations) → `r.storage.ensureBucket()`; runtime: `r.auth.signUp()` → `r.databases.query()` → `r.agents.create()`
 
 ### Social/community platform
 `r.auth.signUp()` → `r.communities.create()` → `r.posts.create()` → `r.tags.create()` → `r.chat.createGroup()` → `r.profiles.follow()`
@@ -462,10 +467,10 @@ await r.dispatcher.deleteWebhook(id)
 `r.projects.create()` → `r.projects.createSandbox()` → `r.agents.create()` → `r.agents.chatStream()` → `r.projects.executeCode()` → `r.projects.deploy()`
 
 ### Autonomous agent with its own infra
-`r.agents.create()` → `r.projects.create()` → `r.databases.ensure()` → `r.agents.grantProjectAccess()` → `r.storage.ensureBucket()` → `r.projects.executeCode()`
+`r.projects.create()` → `r.databases.ensure()` → `r.storage.ensureBucket()` → `r.agents.create()` → `r.agents.grantProjectAccess()` → `r.projects.executeCode()`
 
 ### White-label business app (BYOK)
-`r.auth.signUp()` → `r.databases.ensure()` → `r.databases.query()` → `r.email.send()` → `r.webhooks.register({ url, event_types })` → `r.jobs.create({ name, cron, handler_code })`
+project-admin setup: `r.databases.ensure()`; runtime: `r.auth.signUp()` → `r.databases.query()` → `r.email.send()` → `r.webhooks.register({ url, event_types })` → `r.jobs.create({ name, cron, handler_code })`
 
 ### Agent with persistent memory (learns across sessions)
 `r.memory.context({ message, project_id })` → inject into system prompt → do work → `r.memory.facts.add({ fact, project_id })` → `r.memory.decisions.log({ decision, context, project_id })`
@@ -478,24 +483,24 @@ await r.dispatcher.deleteWebhook(id)
 
 ```typescript
 // lib/db.ts — initialize database once
-import { sdk } from './recursiv';
+import type { Recursiv } from '@recursiv/sdk';
 
 const PROJECT_ID = 'YOUR_PROJECT_ID'; // from lib/project.tsx
 const DB_NAME = 'app-db';
 
-export async function ensureDb() {
+export async function ensureDb(sdk: Recursiv) {
   await sdk.databases.ensure({ project_id: PROJECT_ID, name: DB_NAME });
 }
 
-export async function query<T = any>(sql: string, params?: any[]): Promise<T[]> {
+export async function query<T = any>(sdk: Recursiv, sql: string, params?: any[]): Promise<T[]> {
   const { data } = await sdk.databases.query({ project_id: PROJECT_ID, name: DB_NAME, sql, params });
   return data.rows as T[];
 }
 
 // Run once on app startup — creates table if it doesn't exist
-export async function migrate() {
-  await ensureDb();
-  await query(`CREATE TABLE IF NOT EXISTS items (
+export async function migrate(sdk: Recursiv) {
+  await ensureDb(sdk);
+  await query(sdk, `CREATE TABLE IF NOT EXISTS items (
     id SERIAL PRIMARY KEY,
     title TEXT NOT NULL,
     created_by TEXT NOT NULL,
@@ -514,28 +519,34 @@ import { useAuth } from '../../lib/auth';
 type Item = { id: number; title: string; created_by: string; created_at: string };
 
 export default function ItemsScreen() {
-  const { user } = useAuth();
+  const { sdk, user } = useAuth();
   const [items, setItems] = useState<Item[]>([]);
   const [title, setTitle] = useState('');
   const [loading, setLoading] = useState(true);
 
   const load = useCallback(async () => {
-    const rows = await query<Item>('SELECT * FROM items ORDER BY created_at DESC');
+    if (!sdk || !user) return;
+    const rows = await query<Item>(sdk, 'SELECT * FROM items WHERE created_by = $1 ORDER BY created_at DESC', [user.id]);
     setItems(rows);
     setLoading(false);
-  }, []);
+  }, [sdk, user]);
 
-  useEffect(() => { migrate().then(load); }, [load]);
+  useEffect(() => {
+    if (!sdk) return;
+    migrate(sdk).then(load);
+  }, [sdk, load]);
 
   const create = async () => {
     if (!title.trim()) return;
-    await query('INSERT INTO items (title, created_by) VALUES ($1, $2)', [title.trim(), user?.id]);
+    if (!sdk || !user) return;
+    await query(sdk, 'INSERT INTO items (title, created_by) VALUES ($1, $2)', [title.trim(), user.id]);
     setTitle('');
     load();
   };
 
   const remove = async (id: number) => {
-    await query('DELETE FROM items WHERE id = $1', [id]);
+    if (!sdk || !user) return;
+    await query(sdk, 'DELETE FROM items WHERE id = $1 AND created_by = $2', [id, user.id]);
     load();
   };
 
@@ -777,12 +788,15 @@ export async function ensureAgent(): Promise<string> {
     return agentId;
   }
 
-  // Create new agent
+  // Create new agent — project_id binds to the caller's project. Works with
+  // the per-user API key set at sign-up. organization_id is the older path
+  // and requires the caller to be an organization_member (team workspace),
+  // which app customers usually aren't.
   const { data: agent } = await sdk.agents.create({
     name: 'App Assistant',
     username: 'app_assistant',
-    model: 'anthropic/claude-sonnet-4',
-    organization_id: ORG_ID,
+    model: 'anthropic/claude-sonnet-4.6',
+    project_id: PROJECT_ID,
     system_prompt: `You are a helpful assistant for this app.
 You have access to the project database and can help users with their questions.
 Be concise and friendly. If you don't know something, say so.`,
@@ -1332,14 +1346,23 @@ const creds = await r.databases.getCredentials({ database_id: db.id }) // Valida
 // ✅ RIGHT: pass project_id + name
 const creds = await r.databases.getCredentials({ project_id: 'proj_xxx', name: 'my-db' })
 
-// ❌ WRONG: creating agent without organization_id
-const agent = await r.agents.create({ name: 'Bot', model: 'anthropic/claude-sonnet-4' }) // fails
+// ❌ WRONG: creating agent without project_id (or organization_id) when
+// called with a project-scoped key (the per-user API key issued at sign-up).
+const agent = await r.agents.create({ name: 'Bot', model: 'anthropic/claude-sonnet-4.6' })
 
-// ✅ RIGHT: organization_id is required
+// ✅ RIGHT for app-customer flows — bind to the project. Works with per-user keys.
 const agent = await r.agents.create({
   name: 'Bot', username: 'bot_' + Date.now(),
-  model: 'anthropic/claude-sonnet-4', system_prompt: '...',
-  organization_id: orgId,  // REQUIRED
+  model: 'anthropic/claude-sonnet-4.6', system_prompt: '...',
+  project_id: projectId,
+})
+
+// ✅ ALSO RIGHT for team-owned agents — bind to the org. Caller must be an
+// organization_member.
+const agent = await r.agents.create({
+  name: 'Bot', username: 'bot_' + Date.now(),
+  model: 'anthropic/claude-sonnet-4.6', system_prompt: '...',
+  organization_id: orgId,
 })
 
 // ❌ WRONG: not handling private communities
@@ -1358,7 +1381,7 @@ try {
 ## Gotchas
 
 1. **`agents.chatStream()` does NOT work in React Native** (no ReadableStream). Use raw fetch to `${baseUrl}/agents/${id}/chat/stream` and parse SSE manually.
-2. **`ensure` methods** (databases, storage) are idempotent — safe to call on every app launch.
+2. **`ensure` methods** (databases, storage) are idempotent for existing resources. Missing-resource creation requires project admin authority; pre-provision before regular `project_member` users mount the app.
 3. **Do NOT use `r.posts` as a database.** Posts are for social content. Use `r.databases` for structured data.
 4. **API keys need explicit scopes.** Missing scopes → `AuthorizationError` (403).
 5. **`organization_id` is required** when creating agents and projects.
