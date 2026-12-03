@@ -181,7 +181,7 @@ A Recursiv project owns one Postgres database. Provision it once (idempotent) an
 import { getAuthedSdk } from './recursiv';
 
 const PROJECT_ID = process.env.RECURSIV_PROJECT_ID!;
-const DB_NAME = 'app-db';
+const DB_NAME = 'default';
 
 let _ensured = false;
 export async function ensureDb() {
@@ -216,6 +216,8 @@ The helper above only sends SQL through the user's Recursiv key. It does not rew
 | **Chat** (user-to-user messaging) | `src/lib/chat.ts`, `src/actions/chat.ts`, `src/app/messages/page.tsx` | `/messages` |
 | **Social posts** (feeds + composer) | `src/actions/posts.ts`, `src/app/feed/page.tsx` | `/feed` |
 | **Sandbox** (run code remotely) | `src/actions/sandbox.ts`, `src/app/sandbox/page.tsx` | `/sandbox` |
+
+New tables: app users' database role can read and write rows but cannot `CREATE TABLE`. provision_app creates the starter `notes` table; create any new table once as the project owner (MCP `run_sql_query`), not from app code at request time.
 
 Every page works out of the box once `.env.local` is set with `RECURSIV_PROJECT_ID`. `RECURSIV_ORG_ID` is only needed if you're calling org-level resources from server actions (rare for app-customer flows). **No `RECURSIV_API_KEY` needed** — each user's per-user key is created at sign-up and stored in their cookie.
 
@@ -255,6 +257,8 @@ RECURSIV_PROJECT_ID=proj_...   # owns your Postgres + storage buckets; per-user
                                # via `r.agents.create({ project_id })`.
 
 # optional
+RECURSIV_AGENT_ID=...          # the app's assistant on /agents; provision_app
+                               # creates it and sets this for you.
 RECURSIV_ORG_ID=org_...        # only needed when the app talks to org-level
                                # resources from server actions. Most app-customer
                                # flows do not.

@@ -5,9 +5,9 @@ export const dynamic = 'force-dynamic';
 
 export default async function AgentsPage() {
   try {
-    const res = await listAgents();
+    const agents = await listAgents();
 
-    if (res.data.length === 0) {
+    if (agents.length === 0) {
       return (
         <div>
           <h1 className="mb-6 text-2xl font-bold">Agents</h1>
@@ -39,7 +39,7 @@ const { data: agent } = await r.agents.create({
     return (
       <div>
         <h1 className="mb-6 text-2xl font-bold">Agents</h1>
-        <AgentChat agents={res.data} />
+        <AgentChat agents={agents} />
       </div>
     );
   } catch {
@@ -47,8 +47,8 @@ const { data: agent } = await r.agents.create({
       <div className="rounded-lg border border-red-500/20 bg-red-500/5 p-6 text-center">
         <h2 className="mb-2 text-lg font-semibold text-red-400">Could not load agents</h2>
         <p className="text-sm text-[var(--muted)]">
-          Check that your <code className="font-mono text-accent">RECURSIV_API_KEY</code> is set in{' '}
-          <code className="font-mono">.env</code>
+          Sign in again. If it keeps failing, check that{' '}
+          <code className="font-mono text-accent">RECURSIV_PROJECT_ID</code> is set.
         </p>
       </div>
     );

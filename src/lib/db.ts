@@ -3,7 +3,7 @@
 import { getAuthedSdk } from './recursiv';
 
 const PROJECT_ID = process.env.RECURSIV_PROJECT_ID;
-const DB_NAME = 'app-db';
+const DB_NAME = 'default';
 
 if (!PROJECT_ID) {
   // eslint-disable-next-line no-console
