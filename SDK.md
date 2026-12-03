@@ -36,8 +36,8 @@ const r = new Recursiv() // reads RECURSIV_API_KEY from env
 ### r.databases — Provision and query Postgres
 
 ```typescript
-const { data: db } = await r.databases.ensure({ project_id: 'proj_xxx', name: 'my-app-db' })
-const { data: creds } = await r.databases.getCredentials({ project_id: 'proj_xxx', name: 'my-app-db' })
+const { data: db } = await r.databases.ensure({ project_id: 'proj_xxx', name: 'my_app_db' })
+const { data: creds } = await r.databases.getCredentials({ project_id: 'proj_xxx', name: 'my_app_db' })
 // creds.connection_string → "postgresql://user:pass@host:5432/dbname"
 ```
 
@@ -152,7 +152,7 @@ const { data } = await r.commands.execute({
 // data: { text, actions }
 ```
 
-Methods: `gatePrompt({ messages, model? })`, `execute({ prompt, current_screen?, org_slug?, model?, locale?, attachments? })`
+Methods: `execute({ prompt, current_screen?, org_slug?, model?, locale?, attachments? })`, `gatePrompt({ messages })`. `gatePrompt` is Recursiv's own signup gate, not a moderation API: it answers only for keys on the platform's networks (404 anywhere else, including an app's own network), ignores `model`, and shares one daily LLM budget with Recursiv's signup page.
 
 ### r.projectBrain — Per-project knowledge base & task management
 
@@ -486,7 +486,7 @@ project-admin setup: `r.databases.ensure()`; runtime: `r.auth.signUp()` → `r.d
 import type { Recursiv } from '@recursiv/sdk';
 
 const PROJECT_ID = 'YOUR_PROJECT_ID'; // from lib/project.tsx
-const DB_NAME = 'app-db';
+const DB_NAME = 'default';
 
 export async function ensureDb(sdk: Recursiv) {
   await sdk.databases.ensure({ project_id: PROJECT_ID, name: DB_NAME });

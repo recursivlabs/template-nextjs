@@ -13,18 +13,27 @@ export type Note = {
 };
 
 let _migrated = false;
+/**
+ * Make sure the notes table exists. provision_app creates it with owner rights, because an app user's database role
+ * can read and write rows but cannot CREATE TABLE. This migration is for local development with an owner key; for
+ * app users it is refused, which is fine when the table is already there.
+ */
 async function ensureSchema() {
   if (_migrated) return;
-  await migrate([
-    `CREATE TABLE IF NOT EXISTS notes (
-      id SERIAL PRIMARY KEY,
-      title TEXT NOT NULL,
-      body TEXT NOT NULL DEFAULT '',
-      user_id TEXT NOT NULL,
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    )`,
-    `CREATE INDEX IF NOT EXISTS notes_user_id_idx ON notes(user_id)`,
-  ]);
+  try {
+    await migrate([
+      `CREATE TABLE IF NOT EXISTS notes (
+        id SERIAL PRIMARY KEY,
+        title TEXT NOT NULL,
+        body TEXT NOT NULL DEFAULT '',
+        user_id UUID NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      `CREATE INDEX IF NOT EXISTS notes_user_id_idx ON notes(user_id)`,
+    ]);
+  } catch {
+    // App users cannot run DDL. If the table really is missing, the query below says so.
+  }
   _migrated = true;
 }
 
